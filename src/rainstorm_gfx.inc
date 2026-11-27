@@ -79,19 +79,19 @@ RainPF2      .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$
 ; TrunkReg (3 bytes)
 TrunkReg     .byte $01,$02,$04
 ; TrunkByte (3 bytes)
-TrunkByte    .byte $10,$80,$01
-; WideReg (6 bytes)
-WideReg      .byte $01,$00,$02,$03,$04,$05
-; WideByte (6 bytes)
-WideByte     .byte $7C,$00,$E0,$30,$07,$03
-; NarrowReg (6 bytes)
-NarrowReg    .byte $01,$00,$02,$03,$04,$05
-; NarrowByte (6 bytes)
-NarrowByte   .byte $38,$00,$C0,$10,$03,$01
+TrunkByte    .byte $10,$20,$10
+; WideReg (3 bytes)
+WideReg      .byte $01,$02,$04
+; WideByte (3 bytes)
+WideByte     .byte $7C,$F8,$7C
+; NarrowReg (3 bytes)
+NarrowReg    .byte $01,$02,$04
+; NarrowByte (3 bytes)
+NarrowByte   .byte $38,$70,$38
 ; PileReg (3 bytes)
 PileReg      .byte $01,$02,$04
 ; PileByte (3 bytes)
-PileByte     .byte $30,$C0,$03
+PileByte     .byte $30,$30,$30
 TOWER_REG   = 5
 TOWER_BYTE  = $30
 

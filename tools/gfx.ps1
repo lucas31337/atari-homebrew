@@ -88,13 +88,15 @@ foreach ($row in $rainRows) { $b = PFBytes ($row + $row); $rp.PF0 += $b[0]; $rp.
 Emit 'RainPF0' $rp.PF0; Emit 'RainPF1' $rp.PF1; Emit 'RainPF2' $rp.PF2
 $script:files.main += ""
 
-#--- trees, piles, tower: playfield patterns per tree slot (centres 7, 19, 31) ---
-$centres = 7, 19, 31
+#--- trees, piles, tower: playfield patterns per tree slot (centres 7, 17, 27) ---
+# each slot's 5 columns sit inside one playfield register (PF1L, PF2L, PF1R) and the tower in PF2R:
+# the tree-band kernel has no time to write PF0 and changes COLUPF between the slots
+$centres = 7, 17, 27
 $t = @{ TrunkReg = @(); TrunkByte = @(); WideReg = @(); WideByte = @(); NarrowReg = @(); NarrowByte = @(); PileReg = @(); PileByte = @() }
 foreach ($c in $centres) {
     $p = PFPairs @($c) 1;                       $t.TrunkReg += $p[0][0];  $t.TrunkByte += $p[0][1]
-    $p = PFPairs (($c - 2)..($c + 2)) 2;        foreach ($q in $p) { $t.WideReg += $q[0]; $t.WideByte += $q[1] }
-    $p = PFPairs (($c - 1)..($c + 1)) 2;        foreach ($q in $p) { $t.NarrowReg += $q[0]; $t.NarrowByte += $q[1] }
+    $p = PFPairs (($c - 2)..($c + 2)) 1;        $t.WideReg += $p[0][0];   $t.WideByte += $p[0][1]
+    $p = PFPairs (($c - 1)..($c + 1)) 1;        $t.NarrowReg += $p[0][0]; $t.NarrowByte += $p[0][1]
     $p = PFPairs @(($c - 1), $c) 1;             $t.PileReg += $p[0][0];   $t.PileByte += $p[0][1]
 }
 $script:files.main += "; tree slot patterns: trunk 1 col, canopy wide 5 cols / narrow 3 cols, wood pile 2 cols"
@@ -132,7 +134,7 @@ $script:target = 'player'
 #--- player: 6 rows of carried item + 12 rows of person -----------------------
 $items = @{
     None  = @('........') * 6
-    Block = @('........', '.XXXXXX.', '.X.XX.X.', '.XXXXXX.', '.X.XX.X.', '.XXXXXX.')
+    Block = @('........', '.XXXXXX.', '.XXXXXX.', '.XXXXXX.', '.XXXXXX.', '.XXXXXX.')   # solid: holes read as a window
     Seed  = @('........', '........', '...XX...', '..XXXX..', '...XX...', '........')
 }
 $stand = @('..XXX...', '..XXX...', '...X....', '.XXXXX..', 'X.XXX.X.', '..XXX...', '..XXX...', '..X.X...', '..X.X...', '..X.X...', '.XX.XX..', '........')

@@ -16,11 +16,12 @@ Current game: **RAINSTORM** (`src/rainstorm.asm`, spec in `docs/GAMEPLAY.md`).
 run.bat [name]                 # same thing, double-clickable (default: rainstorm)
 .\tools\pftext.ps1 src\rainstorm_text.inc Title:RAINSTORM By:BY "Author:LUCAS YOUNG" Start:START   # title text tables
 .\tools\pftext.ps1 src\rainstorm_over.inc "Over:GAME OVER"   # game-over text table
+.\tools\pftext.ps1 src\rainstorm_win.inc "Win:YOU WIN"       # win-screen text table (bank 0)
 .\tools\gfx.ps1                 # clouds / rain / tree patterns / digits / bolt / player -> src\rainstorm_*.inc
 python tools\ttt2asm.py src\rainstorm_music.inc "music\glafouk - miniblast.ttt" "music\game over - first revision.ttt" "music\second round.ttt"   # songs (SONG_* order)
 ```
 Test builds: `dasm src\rainstorm.asm -f3 -Iinclude -Isrc -DAUTOSTART=1 -DBOLT_FRAMES=120 -obin\test.a26`
-(skips the title screen, holds the lightning bolt on screen).
+(skips the title screen, holds the lightning bolt on screen). `-DWIN_LEVEL=2` shows the YOU WIN fireworks after round 1.
 
 Stella: `` ` `` debugger · `Ctrl+R` reload ROM · `Tab` options · arrows + `Space` = joystick (up = jump) + fire · `F2` console Reset · `Esc` quits (no launcher).
 Frame stats overlay: run with `-plr.stats 1`; a good NTSC ROM shows 261/262 lines / 60 Hz.
@@ -71,7 +72,9 @@ Copy the `.a26` file to a USB storage device and plug it into the console. Stick
   announced by a 2 s "ROUND n" screen (`TextKernel`, shared with GAME OVER: text via `DrawText`, big digit via `DrawDigit`).
   Status line: level · tower · seconds left.
 - Drawing (192 lines): 12 status (playfield digits) · 24 clouds (playfield scroll tables) · 80 sky with rain (playfield) + bolt (P1)
-  · 48 tree band = 8 rows × 6 lines of playfield kept in RAM (`Rows`), rebuilt one object per frame during overscan
+  · 48 tree band = 8 rows × 6 lines of playfield kept in RAM (`Rows`: per row PF1/PF2 for both halves plus one colour per
+  tree slot; the kernel rewrites COLUPF between the slots so a canopy does not tint wood beside it; PF0 is unused, so each
+  slot must fit one playfield register: slot columns 5-9, 15-19, 25-29, tower 36-37), rebuilt one object per frame during overscan
   (`Dirty` bitmask), player = P0 (VDELP0) in the bottom 3 rows · 32 grass.
 - Random = 8-bit LFSR. Sprites are repositioned every frame in VBLANK (`PosObject`).
 

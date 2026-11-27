@@ -14,22 +14,27 @@
 ;                  tree.  Wood piles count too, and the player (2 blocks, 4 at the top of a
 ;                  jump); ties: tower, tree, pile, player last.  A struck tree becomes a pile
 ;                  of wood blocks; a struck tower or pile loses 2 blocks.  A bolt that hits
-;                  the player: GAME OVER (the scene freezes, then a text screen; FIRE
-;                  returns to the title).  Standing beside a struck object is safe.
+;                  the player: GAME OVER (the scene freezes while the player explodes
+;                  -- bank 0's Explode --, then a text screen; FIRE returns to the title).  Standing beside a struck object is safe.
 ;                  The player walks (joystick), jumps 2 blocks high (UP), picks up blocks
 ;                  and stacks them on the tower at the right edge (FIRE).  When all trees are gone the player
 ;                  holds a seed; FIRE plants it in the nearest empty slot.  Tower height
 ;                  >= goal, or the round clock (30 s, +30 s per round) running out -> next
 ;                  level (new trees, random heights, faster lightning).
 ;                  Console RESET (F2 in Stella) returns to the title from anywhere.
+;          WIN   - reaching round 10: fireworks and "YOU WIN" (drawn by bank 0's
+;                  WinKernel0); FIRE returns to the title.
 ;
 ; Frame:   3 VSYNC + 37 VBLANK + 192 visible + 30 overscan = 262 lines
 ;          (RIOT timers; see Overscan for why their run-out cycle must sit early in a line)
 ; Scene kernel, top to bottom (192 lines):
 ;          12 status (level / tower / seconds left) | 24 clouds (playfield, 4 rows) |
 ;          1+79 sky with rain (playfield) and the lightning bolt (P1) |
-;          48 tree band: 8 rows of 6 lines, playfield from RAM (trees, wood piles, tower),
+;          48 tree band: 8 rows of 6 lines, playfield from RAM (trees, wood piles, tower;
+;          COLUPF changes between the tree slots, so a canopy never tints its neighbours),
 ;          bolt (P1) and the player (P0, rows 3-7: stands in 5-7, jumps 2 rows) | 1+31 grass
+;          While no bolt is showing, P1 draws the carried wood block in the wood colour
+;          (PlayerLogic, PosSprites); during a strike the block is part of P0's sprite.
         processor 6502
         include "vcs.h"
         include "macro.h"
@@ -39,6 +44,10 @@ STATE_INTRO     = 1
 STATE_MAIN      = 2
 STATE_OVER      = 3             ; game over: scene frozen (Phase 0), then text (Phase 1)
 STATE_ROUND     = 4             ; "ROUND n" text screen between rounds (Phase 1)
+STATE_WIN       = 5             ; fireworks + YOU WIN (Phase 1; FIRE -> title, like GAME OVER)
+        IFNCONST WIN_LEVEL      ; dasm -DWIN_LEVEL=2 wins after round 1 (for testing)
+WIN_LEVEL       = 10            ; reaching this round wins the game
+        ENDIF
 
 ;--- colours (NTSC)
 TITLE_COLOR     = $C8           ; green
@@ -110,8 +119,8 @@ TEXT_BOTTOM     = 192 - TEXT_TOP - (TEXT_SCALE * 5 + 1) - TEXT_GAP - DIGIT_LINES
 PLAYER_MAX      = 152
 TOWER_ZONE      = 128           ; player x from which FIRE stacks a block
 PILE_REACH      = 10            ; |player centre - pile centre| to pick up
-PLANT_SPLIT_01  = 54            ; player centre below this plants in slot 0,
-PLANT_SPLIT_12  = 102           ;   below this slot 1, else slot 2
+PLANT_SPLIT_01  = 50            ; player centre below this plants in slot 0,
+PLANT_SPLIT_12  = 90            ;   below this slot 1, else slot 2
 CARRY_NONE      = 0
 CARRY_BLOCK     = 1
 CARRY_SEED      = 2
@@ -136,7 +145,7 @@ Tmp2        ds 1
 tt_ptr      = Tmp               ; the player's pointer: it runs first in VBLANK, when Tmp/Tmp2 are free
 Row         ds 1                ; Rebuild: row base index
 Cnt         ds 1                ; Rebuild: rows left
-Obj         ds 1                ; Rebuild: tree slot
+Obj         ds 1                ; (free)
 Phase       ds 1                ; sub-state within INTRO
 Timer       ds 1                ; frame countdown for the current phase step
 Count       ds 1                ; generic counter for the current phase
@@ -169,8 +178,8 @@ Carry       ds 1                ; CARRY_*
 Level       ds 1
 NextStrike  ds 1
 Dirty       ds 1                ; bits 0-2: redraw tree slot, bit 3: redraw tower (one per frame)
-Rows        ds TREE_ROWS*6      ; per row: PF0L PF1L PF2L PF0R PF1R PF2R
-RowColor    ds TREE_ROWS
+Rows        ds TREE_ROWS*7      ; per row: colour0 PF1L PF2L colour1 PF1R PF2R colour2
+                                ;   (colour n = COLUPF for tree slot n in that row)
 StatusPF1   ds 5                ; status digits, top row first
 StatusPF2   ds 5
         ; TIATracker player state (bank 0); tt_timer and tt_ptr are aliased above
@@ -220,35 +229,46 @@ tt_cur_ins_c1        ds 1
 
 ;------------------------------------------------------------------------------
 ; TREE_ROW row, player -- one tree-band row (BLOCK_LINES lines) from RAM with
-;the bolt (P1) and, if player=1, the player (P0; VDELP0 makes the late write
+; the bolt (P1) and, if player=1, the player (P0; VDELP0 makes the late write
 ; safe).  Y = line within the band.  Sprite reads must not cross a page: the
 ; player rows read sprite-JUMP_MAX .. sprite+17+JUMP_MAX, all blank-padded.
+; PF0 stays 0 for the whole band (the slots and the tower only use PF1/PF2).
+; COLUPF is written four times a line, each write between two objects:
+;   slot 0 = pixels 20-39, slot 1 = 60-79, slot 2 = 100-119, tower = 144-151
+;   (a write that ends at cycle n shows from pixel 3n-68)
         MAC TREE_ROW
         ldx #BLOCK_LINES
 .line   sta WSYNC
         lda (BoltPtr2),y        ; 5
         sta GRP1                ; 8
-        lda RowColor+{1}        ; 11
-        sta COLUPF              ; 14  (in HBLANK)
-        lda Rows+{1}*6+0        ; 17
-        sta PF0                 ; 20
-        lda Rows+{1}*6+1        ; 23
-        sta PF1                 ; 26
-        lda Rows+{1}*6+2        ; 29
-        sta PF2                 ; 32
+        lda Rows+{1}*7+0        ; 11
+        sta COLUPF              ; 14  slot 0 colour (in HBLANK)
+        lda Rows+{1}*7+1        ; 17
+        sta PF1                 ; 20
+        lda Rows+{1}*7+2        ; 23
+        sta PF2                 ; 26
         IF {2}
-        lda (PlayerPtr),y       ; 37
-        sta GRP0                ; 40  (buffered; shown from the next GRP1 write)
+        lda (PlayerPtr),y       ; 31
+        sta GRP0                ; 34  (buffered; shown from the next GRP1 write)
+        ELSE
+        nop                     ;     same 8 cycles: the writes below are timed
+        nop
+        nop
+        nop                     ; 34
         ENDIF
-        lda Rows+{1}*6+3        ; 43
-        sta PF0                 ; 46  right PF0 (28..49)
-        lda Rows+{1}*6+4        ; 49
-        sta PF1                 ; 52  right PF1 (39..54)
-        lda Rows+{1}*6+5        ; 55
+        lda Rows+{1}*7+3        ; 37
+        sta COLUPF              ; 40  slot 1 colour (pixel 52: between slots 0 and 1)
+        lda Rows+{1}*7+4        ; 43
+        sta PF1                 ; 46  right PF1 (39..54)
+        lda Rows+{1}*7+6        ; 49
+        sta COLUPF              ; 52  slot 2 colour (pixel 88: between slots 1 and 2)
+        lda Rows+{1}*7+5        ; 55
         sta PF2                 ; 58  right PF2 (50..65)
-        iny                     ; 60
-        dex                     ; 62
-        bne .line               ; 65
+        lda #WOOD_COLOR         ; 60
+        sta COLUPF              ; 63  tower (pixel 121: between slot 2 and the tower)
+        iny                     ; 65
+        dex                     ; 67
+        bne .line               ; 70  (+ ldx after the last line: WSYNC written by 75)
         ENDM
 
 ;------------------------------------------------------------------------------
@@ -268,6 +288,10 @@ MusicPlay                       ; once per frame: play the current song (tt_Play
         ds 6
         rts
 MusicStart                      ; A = SONG_*: start that song from its first row (MusicInit)
+        sta BANK0
+        ds 6
+        rts
+WinKernel                       ; the 192 lines of the YOU WIN screen (WinKernel0)
         sta BANK0
         ds 6
         rts
@@ -301,6 +325,7 @@ MainLoop
         jsr TitleLogic
         jmp .logicDone
 .play   jsr PlayLogic
+        jsr PosSprites
 .logicDone
 
 .waitVBlank
@@ -510,6 +535,7 @@ NewLevel
         lda #0
         sta TowerH
         sta Carry
+        sta BoltTimer           ; a strike still in flight does not carry into the new round
         ldx #2
 .slot   lda #0
         sta Pile,x
@@ -543,11 +569,16 @@ NewLevel
         lda Level
         cmp #1
         beq .first
-        lda #STATE_ROUND        ; "ROUND n" screen before play resumes (TextLogic)
-        sta State
+        ldx #STATE_ROUND        ; "ROUND n" screen before play resumes (TextLogic)
+        ldy #SONG_ROUND
+        cmp #WIN_LEVEL
+        bcc .rnd
+        ldx #STATE_WIN          ; round 10 reached: the game is won
+        ldy #SONG_NONE          ; no music: only the fireworks' booms
+.rnd    stx State
         lda #1
         sta Phase               ; text phase (as in STATE_OVER)
-        lda #SONG_ROUND
+        tya
         jsr MusicStart
         lda #ROUND_SHOW
         sta ShowTimer
@@ -664,14 +695,6 @@ PlayLogic
         jmp TextLogic           ; GAME OVER / ROUND n
 .scene
 
-        ; bolt colour flickers white/yellow
-        ldx #BOLT_COLOR_A
-        lda Frame
-        and #1
-        beq .bc
-        ldx #BOLT_COLOR_B
-.bc     stx COLUP1
-
         ; rain scroll -> kernel start index
         lda RainScroll
         clc
@@ -708,16 +731,6 @@ PlayLogic
         beq .noBolt             ; game over: the bolt stays in the frozen scene
         jsr HideBolt
 .noBolt
-
-        ; sprite positions (one line each + HMOVE line, all in VBLANK)
-        lda PlayerX
-        ldx #0
-        jsr PosObject
-        lda BoltX
-        ldx #1
-        jsr PosObject
-        sta WSYNC
-        sta HMOVE
 
         lda State
         cmp #STATE_MAIN
@@ -918,6 +931,7 @@ TextLogic
 .done   rts
 .round  dec ShowTimer
         bne .done
+        jsr HideBolt            ; DrawText borrowed the sprite pointers: blank the bolt
         lda #STATE_MAIN
         sta State
         lda #60
@@ -955,6 +969,35 @@ DrawDigit
         cpx #DIGIT_LINES        ; 56
         bne .line               ; 59
         rts
+
+        SUBROUTINE
+TextKernel                              ; 192 lines: black; GAME OVER (red) or
+        lda #0                          ; ROUND (green), then the big round number
+        sta COLUBK
+        lda State
+        cmp #STATE_WIN
+        bne .text
+        jmp WinKernel
+.text   cmp #STATE_ROUND
+        beq .round
+        ldx #<Over_PF0L
+        lda #>Over_PF0L
+        ldy #OVER_COLOR
+        bne .go                 ; always (A = page)
+.round  ldx #<Round_PF0L
+        lda #>Round_PF0L
+        ldy #TITLE_COLOR
+.go     sty COLUPF
+        stx Tmp
+        ldx #TEXT_TOP
+        jsr SkipLines           ; keeps A
+        ldx #TEXT_SCALE
+        jsr DrawText
+        ldx #TEXT_GAP
+        jsr SkipLines
+        jsr DrawDigit
+        ldx #TEXT_BOTTOM
+        jmp SkipLines
 
 ; Round clock: one second per 60 frames; at 0 the next round starts
         SUBROUTINE
@@ -1083,7 +1126,21 @@ PlayerLogic
 .setJump
         sty JumpT
         sta Tmp2                ; lines above the ground
-        lda PlayerLo,x
+        lda BoltPtr             ; no bolt showing: P1 draws the carried block (or nothing)
+        cmp #<Zeros
+        bne .sprite             ; bolt: the block stays in P0's sprite (player colour)
+        ldy #<Zeros
+        lda Carry
+        cmp #CARRY_BLOCK
+        bne .p1
+        dex
+        dex                     ; P0: the same frame without the block
+        lda #<CARRY_PTR
+        clc
+        adc Tmp2
+        tay
+.p1     sty BoltPtr2
+.sprite lda PlayerLo,x
         clc
         adc Tmp2                ; same page: see the sprite page layout
         sta PlayerPtr
@@ -1242,34 +1299,30 @@ RebuildNext
         cpx #3
         beq .tower
         jsr RebuildSlot
-        jmp .colors
-.tower  jsr RebuildTower
-.colors jsr RowColors
         jmp StatusDigits        ; tail call
+.tower  jsr RebuildTower
+        jmp StatusDigits
 .done   rts
 
 ; COLUMN_LOOP op -- apply 'op Tmp' to the Rows byte at index Y and the Cnt
-; rows below it (stride 6).  op is ora (draw) or and (clear).
+; rows below it (stride 7).  op is ora (draw) or and (clear).
         MAC COLUMN_LOOP
 .col    lda Rows,y
         {1} Tmp
         sta Rows,y
         tya
         clc
-        adc #6
+        adc #7
         tay
         dec Cnt
         bne .col
         ENDM
 
-; Redraw tree slot X: clear its 5 columns in every row, then draw the tree
-; (trunk rows 8-h..7, wide canopy row 7-h, narrow row 6-h) and the wood pile.
+; Redraw tree slot X: clear its 5 columns in every row and make its colour wood,
+; then draw the tree (trunk rows 8-h..7, wide canopy row 7-h, narrow row 6-h;
+; the two canopy rows get the canopy colour) and the wood pile.  Keeps X.
         SUBROUTINE
 RebuildSlot
-        stx Obj
-        txa
-        asl
-        tax                     ; X = slot*2 (canopy pattern pairs)
         lda WideByte,x
         eor #$FF
         sta Tmp
@@ -1277,15 +1330,18 @@ RebuildSlot
         lda #TREE_ROWS
         sta Cnt
         COLUMN_LOOP and
-        lda WideByte+1,x
-        eor #$FF
-        sta Tmp
-        ldy WideReg+1,x
+        ldy SlotOfs,x
         lda #TREE_ROWS
         sta Cnt
-        COLUMN_LOOP and
+.wood   lda #WOOD_COLOR
+        sta Rows,y
+        tya
+        clc
+        adc #7
+        tay
+        dec Cnt
+        bne .wood
 
-        ldx Obj
         lda TreeH,x
         beq .noTree
         sta Cnt
@@ -1293,7 +1349,7 @@ RebuildSlot
         sec
         sbc TreeH,x
         tay
-        lda Mul6,y
+        lda Mul7,y
         sta Row                 ; index base of the top trunk row
         clc
         adc TrunkReg,x
@@ -1301,12 +1357,9 @@ RebuildSlot
         lda TrunkByte,x
         sta Tmp
         COLUMN_LOOP ora
-        txa
-        asl
-        tax                     ; X = slot*2
         lda Row
         sec
-        sbc #6
+        sbc #7
         sta Row                 ; wide canopy row base
         clc
         adc WideReg,x
@@ -1315,16 +1368,8 @@ RebuildSlot
         ora WideByte,x
         sta Rows,y
         lda Row
-        clc
-        adc WideReg+1,x
-        tay
-        lda Rows,y
-        ora WideByte+1,x
-        sta Rows,y
-        lda Row
         sec
-        sbc #6
-        sta Row                 ; narrow canopy row base
+        sbc #7                  ; narrow canopy row base
         clc
         adc NarrowReg,x
         tay
@@ -1333,13 +1378,12 @@ RebuildSlot
         sta Rows,y
         lda Row
         clc
-        adc NarrowReg+1,x
+        adc SlotOfs,x
         tay
-        lda Rows,y
-        ora NarrowByte+1,x
+        lda #CANOPY_COLOR       ; this slot's colour in the two canopy rows
         sta Rows,y
+        sta Rows-7,y
 .noTree
-        ldx Obj
         lda Pile,x
         beq .done
         sta Cnt
@@ -1347,7 +1391,7 @@ RebuildSlot
         sec
         sbc Pile,x
         tay
-        lda Mul6,y
+        lda Mul7,y
         clc
         adc PileReg,x
         tay
@@ -1371,7 +1415,7 @@ RebuildTower
         sec
         sbc TowerH
         tay
-        lda Mul6,y
+        lda Mul7,y
         clc
         adc #TOWER_REG
         tay
@@ -1379,30 +1423,6 @@ RebuildTower
         sta Tmp
         COLUMN_LOOP ora
 .done   rts
-
-; Row colours: canopy rows green, everything else wood
-        SUBROUTINE
-RowColors
-        lda #WOOD_COLOR
-        ldx #TREE_ROWS-1
-.clr    sta RowColor,x
-        dex
-        bpl .clr
-        ldx #2
-.tree   lda TreeH,x
-        beq .next
-        sta Tmp
-        lda #TREE_ROWS-1
-        sec
-        sbc Tmp
-        tay
-        lda #CANOPY_COLOR
-        sta RowColor,y
-        dey
-        sta RowColor,y
-.next   dex
-        bpl .tree
-        rts
 
 ;------------------------------------------------------------------------------
         SUBROUTINE
@@ -1515,7 +1535,11 @@ SceneDraw
         bne .sky                ; 47
 
         ; tree band: Y counts 0..TREE_LINES-1 for the bolt and player tables
-        ldy #0
+        ldy #0                  ; 48
+        lda #0                  ; 50  PF0 is not written in the tree band: clear the
+        nop                     ; 52  rain out of it once its right copy has been
+        nop                     ; 54  drawn (cycle 55)
+        sta PF0                 ; 57
         TREE_ROW 0, 0
         TREE_ROW 1, 0
         TREE_ROW 2, 0
@@ -1552,9 +1576,11 @@ SkipLines
 
 ;------------------------------------------------------------------------------
 ; small tables
-TreeX       .byte 26,74,122     ; bolt sprite x (8 wide) centred on tree columns 7,19,31
-PileX       .byte 28,76,124     ; pile centres in pixels
-GroundX     .byte 50,98         ; intro ground strikes, between the slots
+TreeX       .byte 26,66,106     ; bolt sprite x (8 wide) centred on tree columns 7,17,27
+PileX       .byte 28,68,108     ; pile centres in pixels
+GroundX     .byte 46,86         ; intro ground strikes, between the slots
+Mul7        .byte 0,7,14,21,28,35,42,49,56      ; Rows index of a row
+SlotOfs     .byte 0,3,6         ; a slot's colour byte within a row of Rows
 TOWER_BOLT_X = 144              ; tower at playfield columns 36-37
 HeightTbl   .byte 2,3,4,4       ; random tree heights (levels 2+)
 IntervalTbl .byte 240,210,180,150,120,90,90,90   ; frames between strikes, by level
@@ -1615,43 +1641,55 @@ PickTarget
         sta Target
 .done   rts
 
+Mul6        .byte 0,6,12,18,24,30,36,42,48      ; (in the gap before the bolt page)
+
         ; BoltBand and Zeros share one page (the tree-band kernel has no spare cycles
         ; for page crossing) and BoltBand must directly precede Zeros (StartStrike
         ; points BoltPtr2 at Zeros - end line).
         align 256
         include "rainstorm_bolt.inc"    ; BoltBand (TREE_LINES bytes)
 Zeros       ds SKY_LINES                ; blank sprite data; must cover the longest band
+        ; The carried block for P1: 5 solid rows with blank rows around them, read through
+        ; BoltPtr2 = CARRY_PTR + jump (0..JUMP_MAX) for the 48 tree-band lines.  P1 shows
+        ; its data one line before P0 (VDELP0), hence the extra -1.
+            ds 5,$7E
+            ds 12+JUMP_MAX
+CARRY_PTR   = Zeros+SKY_LINES-1 - PLAYER_Y0 - 1
+        IF <BoltGfx = <Zeros
+        ERR                             ; "bolt showing" is tested as BoltPtr <> <Zeros
+        ENDIF
 
         ; rest of this page: the text screens (tables read through DrawText's pointers:
         ; a 30-byte table must not cross a page)
         include "rainstorm_over.inc"    ; Over_PF0L..PF2R (30 bytes)
         include "rainstorm_round.inc"   ; Round_PF0L..PF2R (30 bytes)
 
+        ; (here because the main code region is full)
+; Sprite positions (one line each + the HMOVE line, in VBLANK after the logic)
+; and P1's colour.  P1 is the bolt (flickers white/yellow) while one is showing
+; (BoltPtr is not Zeros), else it sits on the player as the carried block.
         SUBROUTINE
-TextKernel                              ; 192 lines: black; GAME OVER (red) or
-        lda #0                          ; ROUND (green), then the big round number
-        sta COLUBK
-        lda State
-        cmp #STATE_ROUND
-        beq .round
-        ldx #<Over_PF0L
-        lda #>Over_PF0L
-        ldy #OVER_COLOR
-        bne .go                 ; always (A = page)
-.round  ldx #<Round_PF0L
-        lda #>Round_PF0L
-        ldy #TITLE_COLOR
-.go     sty COLUPF
-        stx Tmp
-        ldx #TEXT_TOP
-        jsr SkipLines           ; keeps A
-        ldx #TEXT_SCALE
-        jsr DrawText
-        ldx #TEXT_GAP
-        jsr SkipLines
-        jsr DrawDigit
-        ldx #TEXT_BOTTOM
-        jmp SkipLines
+PosSprites
+        lda PlayerX
+        ldx #0
+        jsr PosObject
+        ldy #WOOD_COLOR
+        lda PlayerX
+        ldx BoltPtr
+        cpx #<Zeros
+        beq .p1
+        ldy #BOLT_COLOR_A
+        lda Frame
+        lsr
+        bcc .x
+        ldy #BOLT_COLOR_B
+.x      lda BoltX
+.p1     sty COLUP1
+        ldx #1
+        jsr PosObject
+        sta WSYNC
+        sta HMOVE
+        rts
 
         ; Player sprite page.  PlayerPtr = sprite - PLAYER_Y0 + jump (0..JUMP_MAX) and
         ; the band reads sprite - JUMP_MAX .. sprite + 17 + JUMP_MAX, so everything from
@@ -1662,8 +1700,11 @@ TextKernel                              ; 192 lines: black; GAME OVER (red) or
 JumpTbl     .byte 2,4,6,8,9,10,11,12,12,12,12,12,11,10,9,8,6,4,2,0,$FF
             ds JUMP_MAX
         include "rainstorm_player.inc"  ; 6 x (18 + JUMP_MAX) bytes
+        ; The explosion (bank 0's Explode): P0 reads the 30 bytes from Burst-12 for
+        ; rows 3-7, i.e. the last frame's JUMP_MAX blank rows and then these 18.
+Burst       .byte $81,$81,$42,$42,$24,$24,$99,$99,$7E,$7E,$FF,$FF,$7E,$7E,$99,$99,$42,$42
+BURST_PTR   = Burst - JUMP_MAX - 3*BLOCK_LINES
         ; tables that did not fit in the main code region
-Mul6        .byte 0,6,12,18,24,30,36,42,48
 BitTbl      .byte 1,2,4,8
 PlayerLo    .byte <(PlayerStandNone-PLAYER_Y0),<(PlayerWalkNone-PLAYER_Y0)
             .byte <(PlayerStandBlock-PLAYER_Y0),<(PlayerWalkBlock-PLAYER_Y0)
